@@ -1,42 +1,61 @@
 name: README build
+
+# Daily refresh of the profile SVGs. No personal secret is required:
+# today.py falls back to the automatic GITHUB_TOKEN. To also count
+# repositories owned by collaborators / organizations, add an
+# ACCESS_TOKEN secret (fine-grained PAT with read-only repository
+# access) -- see the original token permissions noted in today.py.
 on:
   push:
     branches:
       - main
   schedule:
     - cron: "0 4 * * *"
+  workflow_dispatch:
+
+# Never let a push-triggered and a scheduled run race each other's push.
+concurrency:
+  group: readme-build
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
-      - name: Get Python 3.8
-        uses: actions/setup-python@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
         with:
-          python-version: '3.8'
-      - name: Configure pip cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('**/cache/requirements.txt') }}
-          restore-keys: ${{ runner.os }}-pip-
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
       - name: Install dependencies
-        run: python -m pip install -r cache/requirements.txt
+        run: python -m pip install -r requirements.txt
+
       - name: Update README file
         env:
-          ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN || secrets.GITHUB_TOKEN }}
-          USER_NAME: ${{ secrets.USER_NAME || 'Soumya-Chakraborty' }}
+          # Empty when the secret is unset; today.py then uses GITHUB_TOKEN.
+          ACCESS_TOKEN: ${{ secrets.ACCESS_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python today.py
-      - name: Commit
+
+      - name: Commit and push
         run: |-
-          git add .
-          git diff
-          git config --global user.email "github-actions-bot@soumya.github.io"
-          git config --global user.name "Soumya-Chakraborty/GitHub-Actions-Bot"
-          git commit -m "Updated README" -a || echo "No changes to commit"
-          git push
+          git add light_mode.svg dark_mode.svg cache/
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "Updated README"
+          git push origin HEAD:main
