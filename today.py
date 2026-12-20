@@ -148,10 +148,28 @@ def graphql(query, variables, counter_key, func_name):
         payload = response.json()
         errors = payload.get("errors") or []
         data = payload.get("data")
-        if errors and data is None:
-            raise RuntimeError(f"{func_name} GraphQL errors: {errors}")
         if errors:
-            warn(f"{func_name} returned partial data with errors: {errors}")
+            first = "; ".join(
+                str(err.get("message", err)) if isinstance(err, dict) else str(err)
+                for err in errors[:2]
+            )
+            forbidden = [
+                err for err in errors
+                if isinstance(err, dict) and err.get("type") == "FORBIDDEN"
+            ]
+            if forbidden:
+                # e.g. the Actions GITHUB_TOKEN ("integration") cannot read
+                # stargazers: the affected fields come back null, so the
+                # partial data must not be treated as real zeroes. Fail the
+                # section instead; the caller preserves the previous value.
+                raise RuntimeError(
+                    f"{func_name}: token lacks access to requested fields "
+                    f"({len(errors)} FORBIDDEN/partial errors, first: {first}). "
+                    "Add an ACCESS_TOKEN secret for full stats."
+                )
+            if data is None:
+                raise RuntimeError(f"{func_name} GraphQL errors: {errors[:2]}")
+            warn(f"{func_name} returned partial data ({len(errors)} errors, first: {first})")
         if data is None:
             raise RuntimeError(f"{func_name} returned no data: {payload}")
         return data
@@ -451,6 +469,17 @@ def cache_builder(edges, owner_id):
             continue
         seen_digests.add(digest)
         repos.append((name_with_owner, digest, repo_total_commits(node)))
+    if entries and len(repos) < 0.9 * len(entries):
+        # The token can see far fewer repositories than the cache knows
+        # (e.g. the Actions GITHUB_TOKEN vs a personal token): updating
+        # would drop the unseen rows and crater the totals. Preserve the
+        # cache and SVG values instead; delete the cache file to force a
+        # rebuild from the currently visible repositories.
+        raise RuntimeError(
+            f"only {len(repos)} repositories visible vs {len(entries)} cached; "
+            "token may lack access to all repositories (add an ACCESS_TOKEN "
+            "secret) -- preserving cache and SVG values"
+        )
     rows = []
     all_cached = True
     for index, (name_with_owner, digest, total_commits) in enumerate(repos):

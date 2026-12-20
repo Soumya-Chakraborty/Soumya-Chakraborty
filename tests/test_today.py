@@ -111,6 +111,19 @@ class CacheTests(unittest.TestCase):
         _comments, entries = today.read_cache()
         self.assertEqual(entries[today.repo_hash("me/alpha")], (10, 7, 700, 70))
 
+    def test_shrunk_visible_repos_preserve_cache(self):
+        # Regression: with a limited token the visible repo list shrank
+        # 88 -> 58 and the bot committed the truncated cache/totals.
+        self.write_seed_cache([
+            (f"me/repo{i}", 1, 1, 10, 1) for i in range(10)
+        ])
+        edges = [make_edge("me/repo0", 1)]
+        with mock.patch.object(today, "recursive_loc", return_value=(0, 0, 0)):
+            with self.assertRaises(RuntimeError):
+                today.cache_builder(edges, "USERID")
+        _comments, entries = today.read_cache()
+        self.assertEqual(len(entries), 10)  # untouched
+
     def test_empty_and_new_repos(self):
         edges = [make_edge("me/empty", None), make_edge("me/new", 2)]
         with mock.patch.object(today, "recursive_loc", return_value=(5, 1, 2)):
@@ -175,6 +188,29 @@ class GraphQLTests(unittest.TestCase):
         with mock.patch.object(today.SESSION, "post", return_value=response):
             with self.assertRaises(RuntimeError):
                 today.graphql("query{}", {}, "user_getter", "user_getter")
+
+    def test_forbidden_partial_data_raises(self):
+        # Regression: the Actions GITHUB_TOKEN gets FORBIDDEN partial data
+        # (stargazers: null). Treating that as data wrote 0 stars.
+        payload = {
+            "data": {"user": {"repositories": {"edges": [
+                {"node": {"stargazers": None}}]}}},
+            "errors": [{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}],
+        }
+        response = self.fake_response(200, payload)
+        with mock.patch.object(today.SESSION, "post", return_value=response):
+            with self.assertRaises(RuntimeError):
+                today.graphql("query{}", {}, "graph_repos_stars", "graph_repos_stars")
+
+    def test_non_forbidden_partial_data_is_returned(self):
+        payload = {"data": {"user": {"id": "X"}},
+                   "errors": [{"type": "NOT_FOUND", "message": "not here"}]}
+        response = self.fake_response(200, payload)
+        with mock.patch.object(today.SESSION, "post", return_value=response):
+            self.assertEqual(
+                today.graphql("query{}", {}, "user_getter", "user_getter"),
+                {"user": {"id": "X"}},
+            )
 
     def test_http_error_raises_with_status(self):
         response = self.fake_response(401, {}, text="Bad credentials")
